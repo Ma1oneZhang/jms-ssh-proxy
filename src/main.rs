@@ -29,6 +29,7 @@ use crate::proxy::ProxyServerFactory;
 #[derive(Parser)]
 #[command(
     name = "jms-ssh-proxy",
+    version,
     about = "Fast local SSH-to-JumpServer-KoKo proxy using JumpServer API Token / Access Key"
 )]
 struct Cli {
