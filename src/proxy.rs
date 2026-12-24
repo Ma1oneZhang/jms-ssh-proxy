@@ -6,7 +6,7 @@ use anyhow::Result;
 use russh::keys::PublicKey;
 use russh::server::{self, Auth, Handle as ServerHandle, Msg, Server, Session};
 use russh::{Channel, ChannelId, ChannelMsg, ChannelWriteHalf, CryptoVec, Pty, Sig, client};
-use tokio::io::copy_bidirectional;
+use tokio::io::{AsyncWriteExt, copy_bidirectional};
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, error, info, warn};
 
@@ -202,15 +202,22 @@ impl ProxyClientSession {
         cfg: Arc<Config>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
+            let mut up_sink = up_write.make_writer();
             while let Some(cmd) = rx.recv().await {
                 match cmd {
                     UpCmd::Data(buf) => {
-                        if up_write.data(buf.as_slice()).await.is_err() {
+                        if !buf.is_empty() && up_sink.write_all(&buf).await.is_err() {
                             break;
                         }
                     }
                     UpCmd::ExtendedData(code, buf) => {
-                        if up_write.extended_data(code, buf.as_slice()).await.is_err() {
+                        if !buf.is_empty()
+                            && up_write
+                                .make_writer_ext(Some(code))
+                                .write_all(&buf)
+                                .await
+                                .is_err()
+                        {
                             break;
                         }
                     }
@@ -344,16 +351,23 @@ impl ProxyClientSession {
         down_id: ChannelId,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
+            let mut down_sink = down_write.make_writer();
             let mut sent_eof = false;
             while let Some(msg) = up_read.wait().await {
                 match msg {
                     ChannelMsg::Data { data } => {
-                        if down_write.data(data.as_ref()).await.is_err() {
+                        if !data.is_empty() && down_sink.write_all(data.as_ref()).await.is_err() {
                             break;
                         }
                     }
                     ChannelMsg::ExtendedData { data, ext } => {
-                        if down_write.extended_data(ext, data.as_ref()).await.is_err() {
+                        if !data.is_empty()
+                            && down_write
+                                .make_writer_ext(Some(ext))
+                                .write_all(data.as_ref())
+                                .await
+                                .is_err()
+                        {
                             break;
                         }
                     }
