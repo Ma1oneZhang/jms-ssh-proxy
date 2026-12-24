@@ -1,0 +1,6 @@
+/target
+/host_ed25519
+/host_ed25519.pub
+*.env
+!jms.env.example
+.DS_Store
