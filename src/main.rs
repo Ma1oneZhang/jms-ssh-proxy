@@ -19,7 +19,8 @@ use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::{
-    Config, default_env_path, default_host_key_path, ensure_host_key, load_authorized_keys,
+    Config, SftpMode, default_env_path, default_host_key_path, ensure_host_key,
+    load_authorized_keys,
 };
 use crate::jms::JumpServerClient;
 use crate::koko::connect_koko;
@@ -59,6 +60,9 @@ enum Command {
         /// Disable local public-key auth (only use when bound to 127.0.0.1)
         #[arg(long)]
         no_client_auth: bool,
+        /// SFTP handling mode: "exec" (native sftp-server over exec, default) or "koko"
+        #[arg(long)]
+        sftp_mode: Option<String>,
     },
     /// End-to-end probe: API auth -> asset lookup -> connection-token -> KoKo SSH
     Probe {
@@ -123,10 +127,14 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             port,
             host_key,
             no_client_auth,
+            sftp_mode,
         } => {
             cfg.validate_ready(&cli.env)?;
             if no_client_auth {
                 cfg.allow_no_client_auth = true;
+            }
+            if let Some(mode) = sftp_mode {
+                cfg.sftp_mode = SftpMode::parse(&mode)?;
             }
             let listen_host = host.unwrap_or_else(|| cfg.listen_host.clone());
             let listen_port = port.unwrap_or(cfg.listen_port);
@@ -172,12 +180,13 @@ async fn run(cli: Cli) -> Result<ExitCode> {
                 .with_context(|| format!("failed to bind {bind_addr}"))?;
 
             info!(
-                "jms-ssh-proxy listening on {} -> {} (KoKo {}:{}, auth={}, socks={})",
+                "jms-ssh-proxy listening on {} -> {} (KoKo {}:{}, auth={}, sftp={}, socks={})",
                 bind_addr,
                 cfg.base_url,
                 cfg.koko_host,
                 cfg.koko_port,
                 cfg.auth.mode_name(),
+                cfg.sftp_mode.as_str(),
                 cfg.socks_proxy.as_deref().unwrap_or("direct"),
             );
 

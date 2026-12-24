@@ -10,7 +10,7 @@ use tokio::io::copy_bidirectional;
 use tokio::sync::{Mutex, mpsc};
 use tracing::{debug, error, info, warn};
 
-use crate::config::{Config, parse_ssh_target};
+use crate::config::{Config, SftpMode, parse_ssh_target};
 use crate::jms::{ConnectionToken, JumpServerClient};
 use crate::koko::{KokoClientHandler, connect_koko};
 
@@ -199,6 +199,7 @@ impl ProxyClientSession {
     fn spawn_upstream_writer(
         up_write: ChannelWriteHalf<client::Msg>,
         mut rx: mpsc::Receiver<UpCmd>,
+        cfg: Arc<Config>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             while let Some(cmd) = rx.recv().await {
@@ -285,16 +286,32 @@ impl ProxyClientSession {
                         name,
                         down_handle,
                         down_id,
-                    } => match up_write.request_subsystem(true, name).await {
-                        Ok(()) => {
-                            let _ = down_handle.channel_success(down_id).await;
+                    } => {
+                        let res = if name == "sftp" && cfg.sftp_mode == SftpMode::Exec {
+                            debug!("rewriting sftp subsystem to exec native sftp-server");
+                            match up_write.exec(true, cfg.sftp_exec_cmd.as_bytes()).await {
+                                Ok(()) => Ok(()),
+                                Err(exec_err) => {
+                                    warn!(
+                                        "exec sftp-server rejected ({exec_err}); falling back to KoKo sftp subsystem"
+                                    );
+                                    up_write.request_subsystem(true, name).await
+                                }
+                            }
+                        } else {
+                            up_write.request_subsystem(true, name).await
+                        };
+                        match res {
+                            Ok(()) => {
+                                let _ = down_handle.channel_success(down_id).await;
+                            }
+                            Err(e) => {
+                                let _ = down_handle.channel_failure(down_id).await;
+                                send_async_error(&down_handle, down_id, &e.to_string()).await;
+                                break;
+                            }
                         }
-                        Err(e) => {
-                            let _ = down_handle.channel_failure(down_id).await;
-                            send_async_error(&down_handle, down_id, &e.to_string()).await;
-                            break;
-                        }
-                    },
+                    }
                     UpCmd::WindowChange {
                         col_width,
                         row_height,
@@ -449,7 +466,7 @@ impl server::Handler for ProxyClientSession {
             Ok(up_ch) => {
                 let (up_read, up_write) = up_ch.split();
                 let (tx, rx) = mpsc::channel(256);
-                let writer_task = Self::spawn_upstream_writer(up_write, rx);
+                let writer_task = Self::spawn_upstream_writer(up_write, rx, self.cfg.clone());
                 let reader_task =
                     Self::spawn_upstream_reader(up_read, down_write, session.handle(), down_id);
                 self.channels.insert(

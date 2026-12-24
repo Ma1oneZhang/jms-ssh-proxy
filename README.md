@@ -30,7 +30,7 @@ local ssh / scp / sftp / git
   - Private Token (`JMS_PRIVATE_TOKEN`)
   - Bearer Token (`JMS_BEARER_TOKEN` / `JMS_TOKEN`)
 - **Single-port multi-host routing**: parses the target host and account directly from the SSH username (`root@192.0.2.10`, `alice@root@192.0.2.10`, `192.0.2.10`, or `ops#192.0.2.10`).
-- **Full SSH channel bridging**: `exec`, interactive `shell` + PTY + window resize, `sftp` subsystem (`scp` / `sftp`), and `direct-tcpip` (`ssh -L`).
+- **Full SSH channel bridging**: `exec`, interactive `shell` + PTY + window resize, fast pipelined `sftp` (`scp` / `sftp` via target host's native `sftp-server` with automatic fallback to KoKo SFTP), and `direct-tcpip` (`ssh -L`).
 - **Optional SOCKS5 proxy** (`JMS_SOCKS_PROXY=socks5h://127.0.0.1:1080`) for both REST API and KoKo SSH traffic.
 - **Local access control**: listens on `127.0.0.1` and validates local client public keys against `~/.ssh/id_{ed25519,rsa}.pub` and `~/.ssh/authorized_keys` by default.
 
@@ -106,11 +106,11 @@ Now standard commands work seamlessly:
 
 ```bash
 ssh my-host-1 'hostname'
-scp local.bin my-host-1:remote.bin
+scp local.bin my-host-1:/tmp/remote.bin
 sftp my-host-1
 ```
 
-> **Note on JumpServer SFTP root**: Many JumpServer deployments configure KoKo's SFTP root to `/tmp` (or another chroot directory). Use relative paths (e.g., `scp file.bin my-host-1:file.bin`) according to your platform's SFTP root setting.
+> **Fast SFTP mode (`JMS_SFTP_MODE=exec`, enabled by default)**: JumpServer KoKo's built-in SFTP handler often chroots to `/tmp` and serializes small packets. By default, `jms-ssh-proxy` rewrites `subsystem("sftp")` to launch the target host's native `sftp-server` over KoKo's `exec` channel (with automatic fallback to KoKo SFTP if `exec` is rejected), restoring full OpenSSH pipelined throughput and full filesystem paths. Set `JMS_SFTP_MODE=koko` (or `--sftp-mode koko`) to use KoKo's built-in SFTP handler instead, or `JMS_SFTP_EXEC_CMD` to customize the remote `sftp-server` path.
 
 ### Optional: `systemd --user` service
 

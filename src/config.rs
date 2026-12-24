@@ -11,6 +11,33 @@ use url::Url;
 
 pub const DEFAULT_ORG_ID: &str = "00000000-0000-0000-0000-000000000002";
 pub const DEFAULT_KOKO_PORT: u16 = 2222;
+pub const DEFAULT_SFTP_EXEC_CMD: &str = "for p in /usr/libexec/openssh/sftp-server /usr/lib/openssh/sftp-server /usr/libexec/sftp-server /usr/lib/sftp-server /usr/lib/ssh/sftp-server; do [ -x \"$p\" ] && exec \"$p\"; done; exec sftp-server";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SftpMode {
+    /// Launch the target host's native `sftp-server` over KoKo's `exec` channel.
+    /// Avoids KoKo's single-packet SFTP proxy and `/tmp` chroot while speaking standard SFTP.
+    Exec,
+    /// Forward the `sftp` subsystem directly to KoKo's built-in SFTP handler.
+    Koko,
+}
+
+impl SftpMode {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "exec" | "native" | "direct" => Ok(Self::Exec),
+            "koko" | "subsystem" => Ok(Self::Koko),
+            other => anyhow::bail!("invalid JMS_SFTP_MODE {other:?} (expected \"exec\" or \"koko\")"),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            Self::Koko => "koko",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum AuthConfig {
@@ -52,6 +79,8 @@ pub struct Config {
     pub allow_no_client_auth: bool,
     pub asset_cache_ttl: Duration,
     pub connect_timeout: Duration,
+    pub sftp_mode: SftpMode,
+    pub sftp_exec_cmd: String,
 }
 
 pub fn home_dir() -> PathBuf {
@@ -218,6 +247,13 @@ impl Config {
         let timeout_secs: u64 = get("JMS_CONNECT_TIMEOUT", "15")
             .parse()
             .unwrap_or(15);
+        let sftp_mode = SftpMode::parse(&get("JMS_SFTP_MODE", "exec"))?;
+        let raw_sftp_cmd = get("JMS_SFTP_EXEC_CMD", "");
+        let sftp_exec_cmd = if raw_sftp_cmd.trim().is_empty() {
+            DEFAULT_SFTP_EXEC_CMD.to_string()
+        } else {
+            raw_sftp_cmd.trim().to_string()
+        };
 
         Ok(Self {
             base_url,
@@ -235,6 +271,8 @@ impl Config {
             allow_no_client_auth: parse_bool(&get("JMS_ALLOW_NO_CLIENT_AUTH", "false"), false),
             asset_cache_ttl: Duration::from_secs(cache_ttl_secs),
             connect_timeout: Duration::from_secs(timeout_secs),
+            sftp_mode,
+            sftp_exec_cmd,
         })
     }
 
@@ -335,7 +373,7 @@ pub fn load_authorized_keys(paths: &[PathBuf]) -> Vec<PublicKey> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_ssh_target;
+    use super::{SftpMode, parse_ssh_target};
 
     #[test]
     fn target_parsing_variants() {
@@ -355,5 +393,15 @@ mod tests {
             parse_ssh_target("ops#192.0.2.10", "root"),
             ("ops".into(), "192.0.2.10".into())
         );
+    }
+
+    #[test]
+    fn sftp_mode_parsing() {
+        assert_eq!(SftpMode::parse("").unwrap(), SftpMode::Exec);
+        assert_eq!(SftpMode::parse("exec").unwrap(), SftpMode::Exec);
+        assert_eq!(SftpMode::parse("NATIVE").unwrap(), SftpMode::Exec);
+        assert_eq!(SftpMode::parse("koko").unwrap(), SftpMode::Koko);
+        assert_eq!(SftpMode::parse("subsystem").unwrap(), SftpMode::Koko);
+        assert!(SftpMode::parse("invalid").is_err());
     }
 }
